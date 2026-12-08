@@ -4,10 +4,8 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
   <title>Camera Sum & Crop Tool</title>
-  <!-- ไลบรารี Cropper.js สำหรับลากครอบตัดภาพด้วยนิ้วบนมือถือ -->
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/cropperjs@1.6.2/dist/cropper.min.css">
   <script src="https://cdn.jsdelivr.net/npm/cropperjs@1.6.2/dist/cropper.min.js"></script>
-  <!-- ไลบรารี Tesseract.js สำหรับอ่านตัวเลข -->
   <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
   <style>
     * { box-sizing: border-box; }
@@ -42,7 +40,6 @@
     .btn-gray { background: #64748B; padding: 8px 12px; font-size: 13px; width: auto; display: inline-block; }
     input[type="file"] { display: none; }
 
-    /* พื้นที่สำหรับ Crop ภาพ */
     #cropSection { display: none; }
     .img-container {
       width: 100%;
@@ -62,7 +59,6 @@
       text-align: center;
     }
 
-    /* แสดงผลรวม */
     .total-row {
       display: flex;
       justify-content: space-between;
@@ -84,6 +80,13 @@
       margin: 8px 0 0 0;
     }
     li { margin-bottom: 4px; }
+    #debugImg {
+      display: none;
+      max-width: 100%;
+      border: 1px solid #CBD5E1;
+      border-radius: 8px;
+      margin-top: 8px;
+    }
   </style>
 </head>
 <body>
@@ -92,13 +95,13 @@
   <div class="card">
     <label class="btn btn-green">
       📷 ถ่ายภาพ / เลือกรูปตัวเลข
-      <input type="file" id="cameraInput" accept="image/*" capture="environment">
+      <input type="file" id="cameraInput" accept="image/*">
     </label>
   </div>
 
   <!-- ส่วนลาก Crop ภาพหลังถ่ายเสร็จ -->
   <div class="card" id="cropSection">
-    <div class="crop-hint">ลากมุมกรอบสีฟ้าคลุมเฉพาะตัวเลขที่ต้องการบวก</div>
+    <div class="crop-hint">ลากกรอบสีฟ้าคลุมเฉพาะตัวเลข (พยายามไม่ให้ติดเส้นขอบตาราง)</div>
     <div class="img-container">
       <img id="imagePreview" alt="Preview">
     </div>
@@ -119,6 +122,7 @@
   <div class="card">
     <div style="font-weight: bold; font-size: 15px;">รายการตัวเลขที่อ่านได้:</div>
     <ul id="numList"></ul>
+    <img id="debugImg" alt="Processed">
   </div>
 
   <script>
@@ -132,8 +136,8 @@
     const statusText = document.getElementById('statusText');
     const totalDisplay = document.getElementById('totalDisplay');
     const numList = document.getElementById('numList');
+    const debugImg = document.getElementById('debugImg');
 
-    // 1. เมื่อถ่ายภาพหรือเลือกรูปเสร็จ ให้เปิดหน้าจอ Crop ทันที
     cameraInput.addEventListener('change', (e) => {
       const file = e.target.files[0];
       if (!file) return;
@@ -146,12 +150,13 @@
         }
         imagePreview.src = event.target.result;
         cropSection.style.display = 'block';
+        debugImg.style.display = 'none';
         statusText.textContent = "ปรับกรอบครอบตัดตัวเลข แล้วกดปุ่มสีน้ำเงิน";
 
         cropper = new Cropper(imagePreview, {
           viewMode: 1,
           dragMode: 'move',
-          autoCropArea: 0.7,
+          autoCropArea: 0.65,
           restore: false,
           guides: true,
           center: true,
@@ -164,63 +169,129 @@
       reader.readAsDataURL(file);
     });
 
-    // 2. ปรับภาพขาวดำเพิ่มความคมชัด (Pre-processing) ก่อนส่งให้ OCR
-    function preprocessCanvas(sourceCanvas) {
-      const scale = sourceCanvas.width < 1000 ? 2 : 1;
+    // ปรับขนาดภาพกล้อง iPhone และล้างพื้นหลัง/เส้นตารางออก
+    function preprocessForPhoneCamera(sourceCanvas) {
+      // ย่อภาพที่มีความละเอียดสูงเกินไปให้กว้างไม่เกิน 900px เพื่อลดลายคลื่นหน้าจอ (Moiré)
+      const maxDim = 900;
+      let scale = 1;
+      if (sourceCanvas.width > maxDim) {
+        scale = maxDim / sourceCanvas.width;
+      } else if (sourceCanvas.width < 300) {
+        scale = 2;
+      }
+
+      const w = Math.round(sourceCanvas.width * scale);
+      const h = Math.round(sourceCanvas.height * scale);
+      const pad = 30;
+
       const canvas = document.createElement('canvas');
-      canvas.width = sourceCanvas.width * scale + 60;
-      canvas.height = sourceCanvas.height * scale + 60;
+      canvas.width = w + pad * 2;
+      canvas.height = h + pad * 2;
 
       const ctx = canvas.getContext('2d');
       ctx.fillStyle = '#FFFFFF';
       ctx.fillRect(0, 0, canvas.width, canvas.height);
-      ctx.drawImage(sourceCanvas, 30, 30, sourceCanvas.width * scale, sourceCanvas.height * scale);
+      ctx.drawImage(sourceCanvas, pad, pad, w, h);
 
       const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
       const data = imgData.data;
+
+      // หาค่าความสว่างเฉลี่ยของพื้นหลัง (Percentile ที่ 75) เพื่อปรับแสงอัตโนมัติไม่ว่าจอจะมืดหรือสว่าง
+      const grays = new Uint8Array(w * h);
+      let idx = 0;
+      for (let y = pad; y < pad + h; y++) {
+        for (let x = pad; x < pad + w; x++) {
+          const p = (y * canvas.width + x) * 4;
+          grays[idx++] = Math.round(0.299 * data[p] + 0.587 * data[p + 1] + 0.114 * data[p + 2]);
+        }
+      }
+      const sorted = grays.slice().sort();
+      const bgLevel = sorted[Math.floor(sorted.length * 0.70)] || 200;
+      const threshold = bgLevel * 0.72; // เส้นตารางสีเทาอ่อนและพื้นหลังจะสว่างกว่าเกณฑ์นี้และถูกตัดเป็นสีขาว
+
       for (let i = 0; i < data.length; i += 4) {
-        const gray = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
-        // ลบเส้นตารางสีเทาอ่อนให้เป็นสีขาว และเน้นตัวเลขให้เข้มขึ้น
-        const val = gray > 175 ? 255 : Math.max(0, gray * 0.8);
+        const g = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+        const val = g > threshold ? 255 : 0; // ขาวดำคมกริบ 100%
         data[i] = data[i + 1] = data[i + 2] = val;
       }
+
+      // ลบเส้นตารางแนวตั้ง/แนวนอนที่ยาวต่อเนื่องเกิน 75% ของภาพทิ้ง
+      const cw = canvas.width;
+      const ch = canvas.height;
+      // ลบเส้นแนวนอน
+      for (let y = pad; y < pad + h; y++) {
+        let darkCount = 0;
+        for (let x = pad; x < pad + w; x++) {
+          if (data[(y * cw + x) * 4] === 0) darkCount++;
+        }
+        if (darkCount > w * 0.75) {
+          for (let x = pad; x < pad + w; x++) {
+            const p = (y * cw + x) * 4;
+            data[p] = data[p + 1] = data[p + 2] = 255;
+          }
+        }
+      }
+      // ลบเส้นแนวตั้ง
+      for (let x = pad; x < pad + w; x++) {
+        let darkCount = 0;
+        for (let y = pad; y < pad + h; y++) {
+          if (data[(y * cw + x) * 4] === 0) darkCount++;
+        }
+        if (darkCount > h * 0.75) {
+          for (let y = pad; y < pad + h; y++) {
+            const p = (y * cw + x) * 4;
+            data[p] = data[p + 1] = data[p + 2] = 255;
+          }
+        }
+      }
+
       ctx.putImageData(imgData, 0, 0);
       return canvas;
     }
 
-    // 3. กดปุ่มคำนวณจากพื้นที่ที่ Crop
     btnCalculate.addEventListener('click', async () => {
       if (!cropper) return;
 
       btnCalculate.disabled = true;
-      statusText.textContent = "⏳ กำลังอ่านตัวเลขจากพื้นที่ที่เลือก...";
+      statusText.textContent = "⏳ กำลังประมวลผลภาพและอ่านตัวเลข...";
       numList.innerHTML = "";
 
       const croppedCanvas = cropper.getCroppedCanvas({ imageSmoothingQuality: 'high' });
-      const processedCanvas = preprocessCanvas(croppedCanvas);
+      const processedCanvas = preprocessForPhoneCamera(croppedCanvas);
+
+      // แสดงภาพขาวดำที่ส่งเข้าอ่านจริงให้ตรวจสอบด้านล่าง
+      debugImg.src = processedCanvas.toDataURL();
+      debugImg.style.display = 'block';
 
       try {
         const worker = await Tesseract.createWorker('eng');
+        // บังคับให้อ่านเฉพาะตัวเลข จุดทศนิยม และลูกน้ำเท่านั้น
+        await worker.setParameters({
+          tessedit_char_whitelist: '0123456789.,-',
+        });
+
         const { data: { text } } = await worker.recognize(processedCanvas);
         await worker.terminate();
 
-        // แยกตัวเลขรองรับทั้งแนวตั้ง แนวนอน ลูกน้ำหลักพัน และทศนิยม
         const cleaned = text.replace(/(?<=\d)\s*\.\s*(?=\d)/g, '.');
         const tokens = cleaned.split(/,\s+|\s+/);
         const numbers = [];
 
         for (const tok of tokens) {
-          const cleanTok = tok.replace(/^[,;]+|[,;]+$/g, '');
+          const cleanTok = tok.replace(/^[,;.]+|[,;.]+$/g, '');
           const matches = cleanTok.match(/-?\d{1,3}(?:,\d{3})+(?:\.\d+)?|-?\d+(?:\.\d+)?/g);
           if (matches) {
-            matches.forEach(m => numbers.push(parseFloat(m.replace(/,/g, ''))));
+            matches.forEach(m => {
+              const num = parseFloat(m.replace(/,/g, ''));
+              if (!isNaN(num)) numbers.push(num);
+            });
           }
         }
 
         if (numbers.length === 0) {
           totalDisplay.textContent = "0";
           lastRawTotal = "0";
-          statusText.textContent = "❌ ไม่พบตัวเลข ลองขยายกรอบให้กว้างขึ้นอีกนิด";
+          statusText.textContent = "❌ ไม่พบตัวเลข ลองปรับกรอบใหม่";
         } else {
           const sum = numbers.reduce((a, b) => a + b, 0);
           const isInt = Number.isInteger(sum);
@@ -230,7 +301,7 @@
 
           lastRawTotal = isInt ? sum.toString() : sum.toFixed(2);
           totalDisplay.textContent = formattedSum;
-          statusText.textContent = `✅ พบ ${numbers.length} รายการ (ปรับกรอบลากคำนวณจุดอื่นต่อได้)`;
+          statusText.textContent = `✅ พบ ${numbers.length} รายการ (คัดลอกผลรวมแล้ว)`;
           navigator.clipboard?.writeText(lastRawTotal);
 
           numbers.forEach((n, i) => {
