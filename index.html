@@ -85,7 +85,7 @@
       max-width: 100%;
       border: 1px solid #CBD5E1;
       border-radius: 8px;
-      margin-top: 8px;
+      margin-top: 10px;
     }
   </style>
 </head>
@@ -101,7 +101,7 @@
 
   <!-- ส่วนลาก Crop ภาพหลังถ่ายเสร็จ -->
   <div class="card" id="cropSection">
-    <div class="crop-hint">ลากกรอบสีฟ้าคลุมเฉพาะตัวเลข (พยายามไม่ให้ติดเส้นขอบตาราง)</div>
+    <div class="crop-hint">ลากกรอบสีฟ้าคลุมเฉพาะตัวเลขที่ต้องการบวก</div>
     <div class="img-container">
       <img id="imagePreview" alt="Preview">
     </div>
@@ -169,80 +169,145 @@
       reader.readAsDataURL(file);
     });
 
-    // ปรับขนาดภาพกล้อง iPhone และล้างพื้นหลัง/เส้นตารางออก
-    function preprocessForPhoneCamera(sourceCanvas) {
-      // ย่อภาพที่มีความละเอียดสูงเกินไปให้กว้างไม่เกิน 900px เพื่อลดลายคลื่นหน้าจอ (Moiré)
-      const maxDim = 900;
+    // หาค่า Threshold อัตโนมัติ (Otsu's Method) แยกตัวเลขออกจากพื้นหลังได้แม่นยำทุกสภาพแสง
+    function computeOtsuThreshold(grayArray) {
+      const hist = new Int32Array(256);
+      for (let i = 0; i < grayArray.length; i++) hist[grayArray[i]]++;
+      const total = grayArray.length;
+      let sum = 0;
+      for (let i = 0; i < 256; i++) sum += i * hist[i];
+
+      let sumB = 0, wB = 0, wF = 0, maxVar = 0, threshold = 128;
+      for (let t = 0; t < 256; t++) {
+        wB += hist[t];
+        if (wB === 0) continue;
+        wF = total - wB;
+        if (wF === 0) break;
+        sumB += t * hist[t];
+        const mB = sumB / wB;
+        const mF = (sum - sumB) / wF;
+        const varBetween = wB * wF * (mB - mF) * (mB - mF);
+        if (varBetween > maxVar) {
+          maxVar = varBetween;
+          threshold = t;
+        }
+      }
+      return threshold;
+    }
+
+    // ล้างภาพกล้อง iPhone: ลดลายจุดหน้าจอ + แปลงขาวดำ + ลบจุดฝุ่น/เส้นตาราง
+    function preprocessCleanImage(sourceCanvas) {
+      const maxDim = 650;
       let scale = 1;
       if (sourceCanvas.width > maxDim) {
         scale = maxDim / sourceCanvas.width;
-      } else if (sourceCanvas.width < 300) {
+      } else if (sourceCanvas.width < 250) {
         scale = 2;
       }
 
       const w = Math.round(sourceCanvas.width * scale);
       const h = Math.round(sourceCanvas.height * scale);
       const pad = 30;
+      const cw = w + pad * 2;
+      const ch = h + pad * 2;
 
       const canvas = document.createElement('canvas');
-      canvas.width = w + pad * 2;
-      canvas.height = h + pad * 2;
+      canvas.width = cw;
+      canvas.height = ch;
 
       const ctx = canvas.getContext('2d');
       ctx.fillStyle = '#FFFFFF';
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.fillRect(0, 0, cw, ch);
+      // เบลอเล็กน้อย 0.8px เพื่อกลบลายเม็ดพิกเซลหน้าจอคอม (Moiré)
+      ctx.filter = 'blur(0.8px)';
       ctx.drawImage(sourceCanvas, pad, pad, w, h);
+      ctx.filter = 'none';
 
-      const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      const imgData = ctx.getImageData(0, 0, cw, ch);
       const data = imgData.data;
 
-      // หาค่าความสว่างเฉลี่ยของพื้นหลัง (Percentile ที่ 75) เพื่อปรับแสงอัตโนมัติไม่ว่าจอจะมืดหรือสว่าง
-      const grays = new Uint8Array(w * h);
+      const gray = new Uint8Array(cw * ch);
+      const cropGray = new Uint8Array(w * h);
       let idx = 0;
-      for (let y = pad; y < pad + h; y++) {
-        for (let x = pad; x < pad + w; x++) {
-          const p = (y * canvas.width + x) * 4;
-          grays[idx++] = Math.round(0.299 * data[p] + 0.587 * data[p + 1] + 0.114 * data[p + 2]);
-        }
-      }
-      const sorted = grays.slice().sort();
-      const bgLevel = sorted[Math.floor(sorted.length * 0.70)] || 200;
-      const threshold = bgLevel * 0.72; // เส้นตารางสีเทาอ่อนและพื้นหลังจะสว่างกว่าเกณฑ์นี้และถูกตัดเป็นสีขาว
 
-      for (let i = 0; i < data.length; i += 4) {
-        const g = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
-        const val = g > threshold ? 255 : 0; // ขาวดำคมกริบ 100%
-        data[i] = data[i + 1] = data[i + 2] = val;
-      }
-
-      // ลบเส้นตารางแนวตั้ง/แนวนอนที่ยาวต่อเนื่องเกิน 75% ของภาพทิ้ง
-      const cw = canvas.width;
-      const ch = canvas.height;
-      // ลบเส้นแนวนอน
-      for (let y = pad; y < pad + h; y++) {
-        let darkCount = 0;
-        for (let x = pad; x < pad + w; x++) {
-          if (data[(y * cw + x) * 4] === 0) darkCount++;
-        }
-        if (darkCount > w * 0.75) {
-          for (let x = pad; x < pad + w; x++) {
-            const p = (y * cw + x) * 4;
-            data[p] = data[p + 1] = data[p + 2] = 255;
+      for (let y = 0; y < ch; y++) {
+        for (let x = 0; x < cw; x++) {
+          const p = (y * cw + x) * 4;
+          const g = Math.round(0.299 * data[p] + 0.587 * data[p + 1] + 0.114 * data[p + 2]);
+          gray[y * cw + x] = g;
+          if (x >= pad && x < pad + w && y >= pad && y < pad + h) {
+            cropGray[idx++] = g;
           }
         }
       }
-      // ลบเส้นแนวตั้ง
-      for (let x = pad; x < pad + w; x++) {
-        let darkCount = 0;
-        for (let y = pad; y < pad + h; y++) {
-          if (data[(y * cw + x) * 4] === 0) darkCount++;
-        }
-        if (darkCount > h * 0.75) {
-          for (let y = pad; y < pad + h; y++) {
-            const p = (y * cw + x) * 4;
-            data[p] = data[p + 1] = data[p + 2] = 255;
+
+      // คำนวณจุดตัดขาว-ดำอัตโนมัติ (ลดค่าลงเล็กน้อยเพื่อตัดเงาและเส้นตารางสีเทาออก)
+      const otsu = computeOtsuThreshold(cropGray);
+      const thresh = Math.max(40, otsu - 12);
+
+      // สร้างอาเรย์ขาวดำ (1 = ดำ/ตัวเลข, 0 = ขาว/พื้นหลัง)
+      const bin = new Uint8Array(cw * ch);
+      for (let i = 0; i < cw * ch; i++) {
+        bin[i] = gray[i] < thresh ? 1 : 0;
+      }
+
+      // Connected Components: ลบจุดฝุ่นเล็กๆ (Moiré dots) และเส้นขอบตารางยาวๆ ทิ้ง
+      const visited = new Uint8Array(cw * ch);
+      const stack = new Int32Array(cw * ch);
+
+      for (let y = pad; y < pad + h; y++) {
+        for (let x = pad; x < pad + w; x++) {
+          const start = y * cw + x;
+          if (bin[start] === 1 && !visited[start]) {
+            let top = 0;
+            stack[top++] = start;
+            visited[start] = 1;
+
+            const pixels = [];
+            let minX = x, maxX = x, minY = y, maxY = y;
+
+            while (top > 0) {
+              const curr = stack[--top];
+              pixels.push(curr);
+              const cx = curr % cw;
+              const cy = (curr - cx) / cw;
+              if (cx < minX) minX = cx;
+              if (cx > maxX) maxX = cx;
+              if (cy < minY) minY = cy;
+              if (cy > maxY) maxY = cy;
+
+              // เช็ก 4 ทิศทางรอบพิกเซล
+              if (cx > 0 && bin[curr - 1] && !visited[curr - 1]) { visited[curr - 1] = 1; stack[top++] = curr - 1; }
+              if (cx < cw - 1 && bin[curr + 1] && !visited[curr + 1]) { visited[curr + 1] = 1; stack[top++] = curr + 1; }
+              if (cy > 0 && bin[curr - cw] && !visited[curr - cw]) { visited[curr - cw] = 1; stack[top++] = curr - cw; }
+              if (cy < ch - 1 && bin[curr + cw] && !visited[curr + cw]) { visited[curr + cw] = 1; stack[top++] = curr + cw; }
+            }
+
+            const bw = maxX - minX + 1;
+            const bh = maxY - minY + 1;
+            const area = pixels.length;
+
+            // เงื่อนไขลบทิ้ง:
+            // 1. จุดฝุ่นเล็กเกินไป (พื้นที่ < 12 พิกเซล) -> เก็บจุดทศนิยม/ลูกน้ำไว้เฉพาะที่อยู่ระดับบรรทัด
+            // 2. เส้นขอบตารางยาวเกินไป (กว้าง > 70% ของภาพ หรือ สูง > 70% ของภาพ)
+            const isTinySpeck = area < 12 && bw < 4 && bh < 4;
+            const isTableLine = bw > w * 0.70 || bh > h * 0.70;
+
+            if (isTinySpeck || isTableLine) {
+              for (let k = 0; k < pixels.length; k++) {
+                bin[pixels[k]] = 0;
+              }
+            }
           }
         }
+      }
+
+      // เขียนภาพที่สะอาดแล้วกลับลง Canvas
+      for (let i = 0; i < cw * ch; i++) {
+        const val = bin[i] === 1 ? 0 : 255;
+        const p = i * 4;
+        data[p] = data[p + 1] = data[p + 2] = val;
+        data[p + 3] = 255;
       }
 
       ctx.putImageData(imgData, 0, 0);
@@ -253,27 +318,34 @@
       if (!cropper) return;
 
       btnCalculate.disabled = true;
-      statusText.textContent = "⏳ กำลังประมวลผลภาพและอ่านตัวเลข...";
+      statusText.textContent = "⏳ กำลังล้างจุดรบกวนและอ่านตัวเลข...";
       numList.innerHTML = "";
 
       const croppedCanvas = cropper.getCroppedCanvas({ imageSmoothingQuality: 'high' });
-      const processedCanvas = preprocessForPhoneCamera(croppedCanvas);
+      const processedCanvas = preprocessCleanImage(croppedCanvas);
 
-      // แสดงภาพขาวดำที่ส่งเข้าอ่านจริงให้ตรวจสอบด้านล่าง
+      // แสดงภาพขาวดำที่สะอาดแล้วให้ตรวจสอบด้านล่าง
       debugImg.src = processedCanvas.toDataURL();
       debugImg.style.display = 'block';
 
       try {
         const worker = await Tesseract.createWorker('eng');
-        // บังคับให้อ่านเฉพาะตัวเลข จุดทศนิยม และลูกน้ำเท่านั้น
         await worker.setParameters({
           tessedit_char_whitelist: '0123456789.,-',
+          tessedit_pageseg_mode: '6', // อ่านเป็นบล็อกข้อความปกติ ลดการเดาจุดมั่ว
         });
 
-        const { data: { text } } = await worker.recognize(processedCanvas);
+        const { data } = await worker.recognize(processedCanvas);
         await worker.terminate();
 
-        const cleaned = text.replace(/(?<=\d)\s*\.\s*(?=\d)/g, '.');
+        // กรองเฉพาะคำที่ระบบมีความมั่นใจ >= 60%
+        const validWords = (data.words || [])
+          .filter(w => w.confidence >= 60)
+          .map(w => w.text)
+          .join(' ');
+
+        const rawText = validWords || data.text;
+        const cleaned = rawText.replace(/(?<=\d)\s*\.\s*(?=\d)/g, '.');
         const tokens = cleaned.split(/,\s+|\s+/);
         const numbers = [];
 
@@ -291,7 +363,7 @@
         if (numbers.length === 0) {
           totalDisplay.textContent = "0";
           lastRawTotal = "0";
-          statusText.textContent = "❌ ไม่พบตัวเลข ลองปรับกรอบใหม่";
+          statusText.textContent = "❌ ไม่พบตัวเลขที่ชัดเจน ลองขยับกรอบใหม่อีกครั้ง";
         } else {
           const sum = numbers.reduce((a, b) => a + b, 0);
           const isInt = Number.isInteger(sum);
