@@ -164,4 +164,95 @@
       reader.readAsDataURL(file);
     });
 
-    // 2.
+    // 2. ปรับภาพขาวดำเพิ่มความคมชัด (Pre-processing) ก่อนส่งให้ OCR
+    function preprocessCanvas(sourceCanvas) {
+      const scale = sourceCanvas.width < 1000 ? 2 : 1;
+      const canvas = document.createElement('canvas');
+      canvas.width = sourceCanvas.width * scale + 60;
+      canvas.height = sourceCanvas.height * scale + 60;
+
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(sourceCanvas, 30, 30, sourceCanvas.width * scale, sourceCanvas.height * scale);
+
+      const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      const data = imgData.data;
+      for (let i = 0; i < data.length; i += 4) {
+        const gray = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+        // ลบเส้นตารางสีเทาอ่อนให้เป็นสีขาว และเน้นตัวเลขให้เข้มขึ้น
+        const val = gray > 175 ? 255 : Math.max(0, gray * 0.8);
+        data[i] = data[i + 1] = data[i + 2] = val;
+      }
+      ctx.putImageData(imgData, 0, 0);
+      return canvas;
+    }
+
+    // 3. กดปุ่มคำนวณจากพื้นที่ที่ Crop
+    btnCalculate.addEventListener('click', async () => {
+      if (!cropper) return;
+
+      btnCalculate.disabled = true;
+      statusText.textContent = "⏳ กำลังอ่านตัวเลขจากพื้นที่ที่เลือก...";
+      numList.innerHTML = "";
+
+      const croppedCanvas = cropper.getCroppedCanvas({ imageSmoothingQuality: 'high' });
+      const processedCanvas = preprocessCanvas(croppedCanvas);
+
+      try {
+        const worker = await Tesseract.createWorker('eng');
+        const { data: { text } } = await worker.recognize(processedCanvas);
+        await worker.terminate();
+
+        // แยกตัวเลขรองรับทั้งแนวตั้ง แนวนอน ลูกน้ำหลักพัน และทศนิยม
+        const cleaned = text.replace(/(?<=\d)\s*\.\s*(?=\d)/g, '.');
+        const tokens = cleaned.split(/,\s+|\s+/);
+        const numbers = [];
+
+        for (const tok of tokens) {
+          const cleanTok = tok.replace(/^[,;]+|[,;]+$/g, '');
+          const matches = cleanTok.match(/-?\d{1,3}(?:,\d{3})+(?:\.\d+)?|-?\d+(?:\.\d+)?/g);
+          if (matches) {
+            matches.forEach(m => numbers.push(parseFloat(m.replace(/,/g, ''))));
+          }
+        }
+
+        if (numbers.length === 0) {
+          totalDisplay.textContent = "0";
+          lastRawTotal = "0";
+          statusText.textContent = "❌ ไม่พบตัวเลข ลองขยายกรอบให้กว้างขึ้นอีกนิด";
+        } else {
+          const sum = numbers.reduce((a, b) => a + b, 0);
+          const isInt = Number.isInteger(sum);
+          const formattedSum = isInt
+            ? sum.toLocaleString()
+            : sum.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+          lastRawTotal = isInt ? sum.toString() : sum.toFixed(2);
+          totalDisplay.textContent = formattedSum;
+          statusText.textContent = `✅ พบ ${numbers.length} รายการ (ปรับกรอบลากคำนวณจุดอื่นต่อได้)`;
+          navigator.clipboard?.writeText(lastRawTotal);
+
+          numbers.forEach((n, i) => {
+            const li = document.createElement('li');
+            const fmt = Number.isInteger(n)
+              ? n.toLocaleString()
+              : n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+            li.textContent = `${i + 1}. ${fmt}`;
+            numList.appendChild(li);
+          });
+        }
+      } catch (err) {
+        statusText.textContent = "❌ เกิดข้อผิดพลาด กรุณาลองใหม่อีกครั้ง";
+      } finally {
+        btnCalculate.disabled = false;
+      }
+    });
+
+    document.getElementById('btnCopy').addEventListener('click', () => {
+      navigator.clipboard?.writeText(lastRawTotal);
+      statusText.textContent = `📋 คัดลอก ${lastRawTotal} เรียบร้อยแล้ว`;
+    });
+  </script>
+</body>
+</html>
