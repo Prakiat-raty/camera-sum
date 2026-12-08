@@ -2,86 +2,166 @@
 <html lang="th">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Camera Sum Tool</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>Camera Sum & Crop Tool</title>
+  <!-- ไลบรารี Cropper.js สำหรับลากครอบตัดภาพด้วยนิ้วบนมือถือ -->
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/cropperjs@1.6.2/dist/cropper.min.css">
+  <script src="https://cdn.jsdelivr.net/npm/cropperjs@1.6.2/dist/cropper.min.js"></script>
+  <!-- ไลบรารี Tesseract.js สำหรับอ่านตัวเลข -->
   <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
   <style>
-    body { font-family: -apple-system, sans-serif; background: #F4F6F9; margin: 0; padding: 16px; color: #0F172A; }
-    .card { background: white; border-radius: 14px; padding: 16px; box-shadow: 0 2px 8px rgba(0,0,0,0.08); margin-bottom: 14px; }
-    .btn { display: block; width: 100%; background: #10B981; color: white; text-align: center; padding: 14px; border-radius: 10px; font-size: 18px; font-weight: bold; cursor: pointer; box-sizing: border-box; }
+    * { box-sizing: border-box; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: #F4F6F9;
+      margin: 0;
+      padding: 14px;
+      color: #0F172A;
+    }
+    .card {
+      background: white;
+      border-radius: 14px;
+      padding: 14px;
+      box-shadow: 0 2px 8px rgba(0,0,0,0.08);
+      margin-bottom: 12px;
+    }
+    .btn {
+      display: block;
+      width: 100%;
+      border: none;
+      border-radius: 10px;
+      padding: 13px;
+      font-size: 16px;
+      font-weight: bold;
+      text-align: center;
+      cursor: pointer;
+      color: white;
+    }
+    .btn-green { background: #10B981; }
+    .btn-blue { background: #3B82F6; margin-top: 10px; }
+    .btn-gray { background: #64748B; padding: 8px 12px; font-size: 13px; width: auto; display: inline-block; }
     input[type="file"] { display: none; }
-    .total { font-size: 32px; font-weight: bold; color: #059669; margin: 6px 0; }
+
+    /* พื้นที่สำหรับ Crop ภาพ */
+    #cropSection { display: none; }
+    .img-container {
+      width: 100%;
+      max-height: 55vh;
+      background: #0F172A;
+      border-radius: 10px;
+      overflow: hidden;
+    }
+    #imagePreview {
+      display: block;
+      max-width: 100%;
+    }
+    .crop-hint {
+      font-size: 13px;
+      color: #475569;
+      margin-bottom: 8px;
+      text-align: center;
+    }
+
+    /* แสดงผลรวม */
+    .total-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .total {
+      font-size: 32px;
+      font-weight: bold;
+      color: #059669;
+      margin: 4px 0;
+    }
     .status { font-size: 14px; color: #475569; }
-    ul { padding-left: 20px; font-family: monospace; font-size: 16px; max-height: 240px; overflow-y: auto; }
+    ul {
+      padding-left: 22px;
+      font-family: ui-monospace, SFMono-Regular, monospace;
+      font-size: 16px;
+      max-height: 220px;
+      overflow-y: auto;
+      margin: 8px 0 0 0;
+    }
+    li { margin-bottom: 4px; }
   </style>
 </head>
 <body>
+
+  <!-- ปุ่มถ่ายภาพ / เลือกรูป -->
   <div class="card">
-    <label class="btn">
-      📷 ถ่ายภาพตัวเลขด้วยกล้องหลัง
+    <label class="btn btn-green">
+      📷 ถ่ายภาพ / เลือกรูปตัวเลข
       <input type="file" id="cameraInput" accept="image/*" capture="environment">
     </label>
   </div>
 
-  <div class="card">
-    <div style="font-size: 14px; color: #64748B;">ผลรวมทั้งหมด:</div>
-    <div class="total" id="totalDisplay">0</div>
-    <div class="status" id="statusText">กดปุ่มสีเขียวด้านบนเพื่อเปิดกล้อง</div>
+  <!-- ส่วนลาก Crop ภาพหลังถ่ายเสร็จ -->
+  <div class="card" id="cropSection">
+    <div class="crop-hint">ลากมุมกรอบสีฟ้าคลุมเฉพาะตัวเลขที่ต้องการบวก</div>
+    <div class="img-container">
+      <img id="imagePreview" alt="Preview">
+    </div>
+    <button class="btn btn-blue" id="btnCalculate">✂️ คำนวณเฉพาะพื้นที่ที่เลือก</button>
   </div>
 
+  <!-- ส่วนแสดงผลรวม -->
   <div class="card">
-    <div style="font-weight: bold; margin-bottom: 6px;">รายการตัวเลขที่อ่านได้:</div>
+    <div style="font-size: 13px; color: #64748B;">ผลรวมทั้งหมด:</div>
+    <div class="total-row">
+      <div class="total" id="totalDisplay">0</div>
+      <button class="btn btn-gray" id="btnCopy">📋 คัดลอก</button>
+    </div>
+    <div class="status" id="statusText">กดปุ่มสีเขียวด้านบนเพื่อถ่ายภาพ</div>
+  </div>
+
+  <!-- รายการตัวเลขที่อ่านได้ -->
+  <div class="card">
+    <div style="font-weight: bold; font-size: 15px;">รายการตัวเลขที่อ่านได้:</div>
     <ul id="numList"></ul>
   </div>
 
   <script>
-    document.getElementById('cameraInput').addEventListener('change', async (e) => {
+    let cropper = null;
+    let lastRawTotal = "0";
+
+    const cameraInput = document.getElementById('cameraInput');
+    const cropSection = document.getElementById('cropSection');
+    const imagePreview = document.getElementById('imagePreview');
+    const btnCalculate = document.getElementById('btnCalculate');
+    const statusText = document.getElementById('statusText');
+    const totalDisplay = document.getElementById('totalDisplay');
+    const numList = document.getElementById('numList');
+
+    // 1. เมื่อถ่ายภาพหรือเลือกรูปเสร็จ ให้เปิดหน้าจอ Crop ทันที
+    cameraInput.addEventListener('change', (e) => {
       const file = e.target.files[0];
       if (!file) return;
 
-      const status = document.getElementById('statusText');
-      const totalDisplay = document.getElementById('totalDisplay');
-      const numList = document.getElementById('numList');
-
-      status.textContent = "⏳ กำลังอ่านตัวเลขจากภาพ...";
-      numList.innerHTML = "";
-
-      const worker = await Tesseract.createWorker('eng');
-      const { data: { text } } = await worker.recognize(file);
-      await worker.terminate();
-
-      // แยกตัวเลขรองรับทั้งแนวตั้ง แนวนอน ลูกน้ำหลักพัน และทศนิยม
-      const cleaned = text.replace(/(?<=\d)\s*\.\s*(?=\d)/g, '.');
-      const tokens = cleaned.split(/,\s+|\s+/);
-      const numbers = [];
-
-      for (const tok of tokens) {
-        const cleanTok = tok.replace(/^[,;]+|[,;]+$/g, '');
-        const matches = cleanTok.match(/-?\d{1,3}(?:,\d{3})+(?:\.\d+)?|-?\d+(?:\.\d+)?/g);
-        if (matches) {
-          matches.forEach(m => numbers.push(parseFloat(m.replace(/,/g, ''))));
+      const reader = new FileReader();
+      reader.onload = (event) => {
+        if (cropper) {
+          cropper.destroy();
+          cropper = null;
         }
-      }
+        imagePreview.src = event.target.result;
+        cropSection.style.display = 'block';
+        statusText.textContent = "ปรับกรอบครอบตัดตัวเลข แล้วกดปุ่มสีน้ำเงิน";
 
-      if (numbers.length === 0) {
-        totalDisplay.textContent = "0";
-        status.textContent = "❌ ไม่พบตัวเลขในภาพ กรุณาถ่ายใหม่อีกครั้ง";
-        return;
-      }
-
-      const sum = numbers.reduce((a, b) => a + b, 0);
-      const formattedSum = Number.isInteger(sum) ? sum.toLocaleString() : sum.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-
-      totalDisplay.textContent = formattedSum;
-      status.textContent = `✅ พบ ${numbers.length} รายการ (คัดลอกผลรวมแล้ว)`;
-      navigator.clipboard?.writeText(sum.toString());
-
-      numbers.forEach((n, i) => {
-        const li = document.createElement('li');
-        li.textContent = `${i + 1}. ${Number.isInteger(n) ? n.toLocaleString() : n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-        numList.appendChild(li);
-      });
+        cropper = new Cropper(imagePreview, {
+          viewMode: 1,
+          dragMode: 'move',
+          autoCropArea: 0.7,
+          restore: false,
+          guides: true,
+          center: true,
+          highlight: false,
+          cropBoxMovable: true,
+          cropBoxResizable: true,
+          toggleDragModeOnDblclick: false,
+        });
+      };
+      reader.readAsDataURL(file);
     });
-  </script>
-</body>
-</html>
+
+    // 2.
